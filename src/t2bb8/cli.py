@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from .client import Trading212Client, Trading212Error
 from .config import ConfigError, load_settings
-from .harvest import HarvestResult, harvest, last_run
+from .harvest import EmptyHarvestError, HarvestResult, harvest, last_run
 from .t2contract import Exit, RunReport, Skipped, run_lock, t212_lock
 
 log = structlog.get_logger(__name__)
@@ -115,7 +115,7 @@ def run(args: argparse.Namespace, report: RunReport) -> Exit:
             if not args.force:
                 previous = recent_run(args.data_dir, args.min_age_hours, datetime.now(UTC))
                 if previous is not None:
-                    # Checked before anything is deleted or fetched, so that run's data is kept.
+                    # Checked before anything is fetched, so that run's data is kept.
                     log.info(
                         "harvest_skipped",
                         reason="recent_harvest",
@@ -148,6 +148,9 @@ def run(args: argparse.Namespace, report: RunReport) -> Exit:
         return report.finish(
             Exit.FAILED, "invalid exchanges payload", errors=[f"{exc.error_count()} errors"]
         )
+    except EmptyHarvestError as exc:
+        log.error("harvest_empty", error=str(exc))
+        return report.finish(Exit.FAILED, "empty Trading212 answer", errors=[str(exc)])
     except OSError as exc:
         log.error("write_failed", path=str(exc.filename), error=exc.strerror)
         return report.finish(

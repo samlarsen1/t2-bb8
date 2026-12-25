@@ -1,13 +1,13 @@
 """Harvest Trading212 instruments and exchanges into a data folder.
 
-Each run first deletes the previous run's files, then writes::
+Each run downloads and checks everything first, then replaces the previous run's files::
 
     instruments.json   # every API attribute + exchangeId/exchangeName, sorted by ticker
     exchanges.json     # exchange summary with instrument counts
     manifest.json      # run metadata and counts
-    last-run.txt       # UTC timestamp of the run, written last (only on success)
+    last-run.txt       # UTC timestamp of the run, replaced last (only on success)
 
-Only files with those names are deleted, so other files in ``data_dir`` are left alone.
+Only files with those names are replaced, so other files in ``data_dir`` are left alone.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import structlog
 from pydantic import ValidationError
 
 from .models import Exchange, TradeableInstrument
-from .storage import write_json, write_text
+from .storage import to_json, write_files
 
 log = structlog.get_logger(__name__)
 
@@ -31,6 +31,10 @@ EXCHANGES_FILE = "exchanges.json"
 MANIFEST_FILE = "manifest.json"
 LAST_RUN_FILE = "last-run.txt"
 OUTPUT_FILES = (INSTRUMENTS_FILE, EXCHANGES_FILE, MANIFEST_FILE, LAST_RUN_FILE)
+
+
+class EmptyHarvestError(Exception):
+    """The API answered, but with no usable instruments or no exchanges."""
 
 
 class MetadataSource(Protocol):
@@ -52,7 +56,7 @@ class HarvestResult:
         invalid_instruments: Raw instruments that failed validation and were skipped.
         unmatched_schedules: Instruments whose working schedule matched no exchange.
         duplicate_tickers: Tickers that appeared more than once in the API response.
-        removed_files: Previous output files deleted before the run.
+        removed_files: Previous output files replaced, plus leftover temp files deleted.
     """
 
     harvested_at: datetime
@@ -71,31 +75,28 @@ def _is_output(name: str) -> bool:
     )
 
 
-def remove_previous_outputs(data_dir: Path) -> list[Path]:
-    """Delete earlier harvest outputs from ``data_dir``.
+def previous_outputs(data_dir: Path) -> list[Path]:
+    """Find earlier harvest outputs in ``data_dir``.
 
     Only regular files named like the harvester's outputs (and temp files from an interrupted
-    write of them) are removed; symlinks, directories and other files are left alone.
+    write of them) count; symlinks, directories and other files don't.
 
     Args:
-        data_dir: Output directory; nothing happens if it doesn't exist.
+        data_dir: Output directory; may be missing.
 
     Returns:
-        The deleted paths.
+        The matching paths, sorted.
 
     Raises:
-        OSError: If a matching file can't be deleted.
+        OSError: If the directory can't be read.
     """
     if not data_dir.is_dir():
         return []
-    removed: list[Path] = []
-    for path in sorted(data_dir.iterdir()):
-        if _is_output(path.name) and path.is_file() and not path.is_symlink():
-            path.unlink()
-            removed.append(path)
-    if removed:
-        log.info("removed_previous_outputs", files=[p.name for p in removed])
-    return removed
+    return [
+        path
+        for path in sorted(data_dir.iterdir())
+        if _is_output(path.name) and path.is_file() and not path.is_symlink()
+    ]
 
 
 def _schedule_index(exchanges: list[Exchange]) -> dict[int, Exchange]:
@@ -223,10 +224,11 @@ def harvest(
     base_url: str,
     now: datetime | None = None,
 ) -> HarvestResult:
-    """Delete previous outputs, fetch instruments and exchanges, and write them to ``data_dir``.
+    """Fetch and check instruments and exchanges, then replace the outputs in ``data_dir``.
 
-    Previous outputs are deleted before anything is fetched, so a failed run leaves no output
-    files behind. ``last-run.txt`` is written last, so it only exists after a successful run.
+    Nothing is replaced until everything is fetched, checked and written to temp files, so a
+    failed download, a bad or empty answer, or a full disk leaves the previous outputs as they
+    were. ``last-run.txt`` is replaced last, so it always holds the last successful run.
 
     Args:
         source: Metadata source, normally a :class:`~t2bb8.client.Trading212Client`.
@@ -240,10 +242,10 @@ def harvest(
     Raises:
         Trading212Error: If the API calls fail.
         pydantic.ValidationError: If the exchange payload is malformed.
+        EmptyHarvestError: If there are no valid instruments or no exchanges.
         OSError: If files can't be deleted or written.
     """
     harvested_at = (now or datetime.now(UTC)).astimezone(UTC)
-    removed = remove_previous_outputs(data_dir)
 
     log.info("fetching_instruments")
     raw_instruments = source.get_instruments_raw()
@@ -251,32 +253,46 @@ def harvest(
     raw_exchanges = source.get_exchanges_raw()
 
     records, exchange_summaries, counts = build_records(raw_instruments, raw_exchanges)
-    write_json(data_dir / INSTRUMENTS_FILE, records)
-    write_json(data_dir / EXCHANGES_FILE, exchange_summaries)
+    if not records:
+        raise EmptyHarvestError("Trading212 returned no valid instruments")
+    if not exchange_summaries:
+        raise EmptyHarvestError("Trading212 returned no exchanges")
+
+    previous = previous_outputs(data_dir)
+    leftovers = [path for path in previous if path.name not in OUTPUT_FILES]
+    for path in leftovers:
+        path.unlink()
+    if leftovers:
+        log.info("removed_leftover_files", files=[p.name for p in leftovers])
 
     result = HarvestResult(
         harvested_at=harvested_at,
         instrument_count=len(records),
         exchange_count=len(exchange_summaries),
-        removed_files=len(removed),
+        removed_files=len(previous),
         **counts,
     )
     type_counts = Counter(str(record.get("type")) for record in records)
-    write_json(
-        data_dir / MANIFEST_FILE,
+    manifest = {
+        "harvestedAt": harvested_at.isoformat(),
+        "baseUrl": base_url,
+        "instrumentCount": result.instrument_count,
+        "exchangeCount": result.exchange_count,
+        "rawInstrumentCount": len(raw_instruments),
+        "invalidInstruments": result.invalid_instruments,
+        "unmatchedSchedules": result.unmatched_schedules,
+        "duplicateTickers": result.duplicate_tickers,
+        "instrumentTypes": dict(sorted(type_counts.items())),
+    }
+    write_files(
+        data_dir,
         {
-            "harvestedAt": harvested_at.isoformat(),
-            "baseUrl": base_url,
-            "instrumentCount": result.instrument_count,
-            "exchangeCount": result.exchange_count,
-            "rawInstrumentCount": len(raw_instruments),
-            "invalidInstruments": result.invalid_instruments,
-            "unmatchedSchedules": result.unmatched_schedules,
-            "duplicateTickers": result.duplicate_tickers,
-            "instrumentTypes": dict(sorted(type_counts.items())),
+            INSTRUMENTS_FILE: to_json(records),
+            EXCHANGES_FILE: to_json(exchange_summaries),
+            MANIFEST_FILE: to_json(manifest),
+            LAST_RUN_FILE: f"{harvested_at.isoformat()}\n",  # last: it marks a complete harvest
         },
     )
-    write_text(data_dir / LAST_RUN_FILE, f"{harvested_at.isoformat()}\n")
 
     log.info(
         "harvest_complete",
