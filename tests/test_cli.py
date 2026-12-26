@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -257,3 +258,9 @@ def test_held_lock_skips_without_calls(
         code = cli.main(["--data-dir", str(tmp_path / "data")])
     assert code == cli.EXIT_SKIPPED
     assert calls == []
+
+
+def test_reports_carry_the_released_version() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    released = tomllib.loads(pyproject.read_text("utf-8"))["project"]["version"]
+    assert cli._version() == released

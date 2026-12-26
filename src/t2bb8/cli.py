@@ -89,7 +89,7 @@ def recent_run(data_dir: Path, min_age_hours: float, now: datetime) -> datetime 
 
 def _version() -> str:
     try:
-        return version("t2-bb8")
+        return version("t2bb8")
     except PackageNotFoundError:
         return "unknown"
 
