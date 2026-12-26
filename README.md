@@ -33,7 +33,7 @@ t2-bb8/
 │   ├── config.py    # env var settings (T212_*)
 │   ├── client.py    # Trading212 metadata client, retries + rate-limit handling
 │   ├── models.py    # pydantic models (extra attributes are kept)
-│   ├── harvest.py   # delete previous outputs → fetch → validate → join exchanges → write
+│   ├── harvest.py   # fetch → validate → join exchanges → replace previous outputs
 │   ├── storage.py   # atomic JSON/text writers
 │   └── t2contract.py  # vendored from t2-hq: run reports, exit codes, locks
 ├── deploy/systemd/  # unit templates installed by t2-hq's bin/t2-deploy
@@ -98,7 +98,8 @@ A normal run takes a few seconds.
 
 ### Output
 
-Each run first deletes the previous run's files from the data directory, then writes:
+Each run downloads and checks everything first, then replaces the previous run's files in the data
+directory:
 
 | File | Contents |
 |------|----------|
@@ -114,11 +115,13 @@ Ticker fields:
 | `ticker` | `AAPL_US_EQ`, `VODl_EQ` | Trading212's ticker, used in all other Trading212 API calls |
 | `shortName` | `AAPL`, `VOD` | The instrument's ticker symbol on its exchange |
 
-Only files with the four names above are deleted, so anything else in `--data-dir` is left alone.
-Previous files are deleted before the API is called, so a failed run leaves no output files;
-re-run it once the problem is fixed. `last-run.txt` is written last, so it only exists after a
-run that fully succeeded. Each file is written atomically, so an interrupted write never leaves a
-half-written file.
+Only files with the four names above are replaced (and their leftover temp files deleted), so
+anything else in `--data-dir` is left alone. If the download fails, or the answer is malformed or
+has no valid instruments or no exchanges, the run exits `1` and the previous files stay as they
+were; re-run it once the problem is fixed. All four files are written to temp files before any is
+replaced, so a full disk doesn't affect the previous files either. `last-run.txt` is replaced last,
+so it always holds the time of the last run that fully succeeded, and a failed run never makes the
+next one skip as recent.
 
 Instruments that fail validation (for example, no `ticker`) are skipped, logged as
 `instrument_invalid`, and counted in `manifest.json`.
@@ -272,4 +275,5 @@ first, or the deploy stops before enabling anything.
 | `harvest_skipped` with `reason=recent_harvest` | The last harvest is under 20 hours old, so nothing was fetched. Pass `--force` to harvest anyway |
 | `t212_payload_invalid` | Trading212 changed the exchanges response; update `models.py` (run with `LOG_LEVEL=DEBUG` for detail) |
 | Many `instrument_invalid` warnings | The warnings list the failing fields; update `models.py` to match |
-| No files in `data/` after a run | The run failed after deleting the previous files; check the log, fix the cause and re-run |
+| `harvest_empty` | Trading212 returned no valid instruments or no exchanges, so the previous files were kept. Check for `instrument_invalid` warnings, then re-run later |
+| Files in `data/` are older than the last run | That run failed and kept the previous files; check the log, fix the cause and re-run |

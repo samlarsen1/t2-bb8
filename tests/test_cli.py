@@ -96,9 +96,36 @@ def test_unwritable_data_dir_exit_code(monkeypatch: pytest.MonkeyPatch, tmp_path
     set_credentials(monkeypatch)
     blocker = tmp_path / "file"
     blocker.write_text("not a directory")
-    use_mock_api(monkeypatch, lambda request: httpx.Response(200, json=[]))
+    counting_api(monkeypatch)
 
     assert cli.main(["--data-dir", str(blocker / "data")]) == cli.EXIT_FAILED
+    assert only_report(tmp_path)["summary"] == "could not write the data"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(503), httpx.Response(200, json=[])],
+    ids=["api_down", "empty_answer"],
+)
+def test_failed_harvest_keeps_the_previous_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, response: httpx.Response
+) -> None:
+    set_credentials(monkeypatch)
+    counting_api(monkeypatch)
+    data_dir = tmp_path / "data"
+    assert cli.main(["--data-dir", str(data_dir)]) == cli.EXIT_OK
+    before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+
+    use_mock_api(
+        monkeypatch,
+        lambda request: httpx.Response(response.status_code, content=response.content),
+    )
+    target = tmp_path / "failed.json"
+    args = ["--data-dir", str(data_dir), "--force", "--report", str(target)]
+
+    assert cli.main(args) == cli.EXIT_FAILED
+    assert json.loads(target.read_text())["status"] == "failed"
+    assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
 
 
 def write_last_run(data_dir: Path, hours_ago: float) -> None:
