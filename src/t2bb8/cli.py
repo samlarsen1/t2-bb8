@@ -88,6 +88,9 @@ def recent_run(data_dir: Path, min_age_hours: float, now: datetime) -> datetime 
 
 
 def _version() -> str:
+    """The deployed release, which ``t2-deploy`` names, or else what the installed package says."""
+    if released := os.getenv("T2_VERSION"):
+        return released
     try:
         return version("t2bb8")
     except PackageNotFoundError:

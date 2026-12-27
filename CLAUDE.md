@@ -37,8 +37,8 @@ uv run t2bb8-harvest [--data-dir DIR] [--min-age-hours H] [--force]    # harvest
 - Respect Trading212 rate limits (instruments 1 req/50s, exchanges 1 req/30s); don't add loops that hammer the API. Retries never come sooner than the endpoint's interval (`ENDPOINT_INTERVALS` in `client.py`), and the CLI skips a harvest when `last-run.txt` is under `--min-age-hours` old. Keep both.
 - Style: ruff (line length 100), full type hints passing `mypy --strict`, Google-style docstrings on public APIs, structured logging, specific exceptions — never swallow silently.
 - Tests: add for every feature/fix under `tests/`. Mock all external APIs with realistic payloads, including error cases (timeouts, 5xx, rate limits).
-- **Only a new version is deployed.** A pull request that changes the code, its dependencies or anything
-  else that gets deployed raises the version in `pyproject.toml` (and `uv.lock`). The `New version`
-  check enforces it: never skip or loosen it. `version.yml` is a copy; the original is in `t2-hq`.
+- **Never write a full version in a file.** `VERSION` has the first two numbers. Raise it only for a
+  feature or a breaking change. After the merge, `t2-hq` counts the last number from the release tags,
+  then releases and deploys. Merging only documents, tests or repository settings releases nothing.
 - Git: atomic commits, clear messages, no force-push to shared branches. Commit only on `feature/<name>`, `bug/<name>`, `task/<name>` or `hotfix/<name>` branches (lowercase-with-hyphens); never directly on `main`.
 - Keep changes scoped — no unrelated refactors alongside fixes.
