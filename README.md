@@ -1,5 +1,7 @@
 # T2-BB8 — Trading212 Instrument Harvester
 
+<p align="center"><img src="docs/images/t2-bb8.jpg" width="320" alt="t2-bb8: a robot cube; it has a wide lens, and its screen shows a radar and the word SCAN"></p>
+
 Harvests every instrument Trading212 offers — its Trading212 ticker, market ticker symbol, name,
 ISIN, type, currency, exchange and every other attribute the API returns — plus the exchange
 list, and stores them under `./data`.
